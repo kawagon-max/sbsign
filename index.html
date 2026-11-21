@@ -15,6 +15,8 @@ body{background:#fff;color:#1d2b24;font-family:-apple-system,"Hiragino Sans","No
 h1{font-size:26px;font-weight:800;margin-bottom:44px}
 .ver{font-size:68px;font-weight:800;color:#2e9e5b;word-break:break-all}
 .sub{font-size:20px;color:#6b7a72;margin-top:12px}
+.what{font-size:22px;font-weight:700;line-height:1.5;color:#1d2b24;background:#eef7f1;border-radius:14px;padding:16px 18px;margin:0 0 28px;width:100%;text-align:left;word-break:break-word}
+.name{font-size:26px;font-weight:800;margin-bottom:4px}
 .btn{margin-top:auto;width:100%;padding:20px;background:#2e9e5b;color:#fff;font-size:22px;font-weight:700;border:0;border-radius:16px;font-family:inherit}
 .btn:disabled{background:#b9c8bf}
 .lock{font-size:80px;margin:24px 0 32px}
@@ -32,6 +34,8 @@ input{width:100%;padding:18px;border:3px solid #2e9e5b;border-radius:14px;font-s
 
 <div class="s" id="s_sign1">
   <h1>署名のお願い</h1>
+  <div class="what" id="v_desc"></div>
+  <div class="name" id="v_name"></div>
   <div class="ver" id="v_ver"></div>
   <div class="sub" id="v_cnt"></div>
   <div class="sub" id="v_sha"></div>
@@ -109,11 +113,14 @@ async function main() {
 
 // ───── 署名する（mode＝sign） ─────
 async function signMode(req) {
-  let mb, ver, cnt, key;
+  let mb, ver, cnt, key, name, desc;
   try {
     mb = b64d(req.manifest_b64);                                  // 版・個数・印は、このページが manifest のバイトから自分で読む（req.json の別の版は使わない）
     const m = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(mb));
     ver = m.version; cnt = Object.keys(m.files).length;
+    name = (m.kind === "plugin" && typeof m.id === "string") ? "挿す物 " + m.id : "本体";   // 名前は manifest のバイトから（署名する物）
+    desc = req.desc;                                              // 何のアップデートか（日本語1文）。無いお願いには署名させない
+    if (typeof desc !== "string" || !desc.trim() || desc.length > 300) throw new Error("desc");
     if (typeof ver !== "string" || !/^\d+\.\d+\.\d+$/.test(ver)) throw new Error("ver");
     key = req.enc_key;
     if (!key || key.v !== 1 || !Number.isInteger(key.iter) || key.iter < 100000 || key.iter > 5000000) throw new Error("key");
@@ -121,6 +128,8 @@ async function signMode(req) {
     if (b64d(key.pub).length !== 32) throw new Error("pub");
   } catch (e) { return fail("お願いの形が違います"); }
   const sha8 = hex(await crypto.subtle.digest("SHA-256", mb)).slice(0, 8);
+  $("v_desc").textContent = desc;
+  $("v_name").textContent = name;
   $("v_ver").textContent = ver;
   $("v_cnt").textContent = "ファイル " + cnt + "個";
   $("v_sha").textContent = "印 " + sha8 + "…";
@@ -151,7 +160,7 @@ async function signMode(req) {
         sig = b64e(s);
       }
       await post(req.hook, sig);                                  // 送るのは署名（base64）だけ
-      $("o_sign").textContent = "署名しました " + ver;
+      $("o_sign").textContent = "署名しました " + name + " " + ver;
       sig = null; show("s_sign3");
     } catch (e) {
       $("m_sign").textContent = "送れませんでした。もう一度押してください";
