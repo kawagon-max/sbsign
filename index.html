@@ -27,12 +27,23 @@ input{width:100%;padding:18px;border:3px solid #2e9e5b;border-radius:14px;font-s
 .ok{font-size:30px;font-weight:800;line-height:1.4}
 .small{font-size:18px;color:#6b7a72;margin-top:auto}
 .err{font-size:24px;font-weight:800;margin-top:80px}
+.band{display:none;width:calc(100% + 56px);margin:-56px -28px 28px;padding:22px 16px;color:#fff;font-size:28px;font-weight:800;letter-spacing:.04em}
+body.core .band,body.plug .band{display:block}
+body.core .band{background:#1f5fbf} body.plug .band{background:#d0650a}
+body.core .ver{color:#1f5fbf} body.plug .ver{color:#d0650a}
+body.core .what{background:#e9f0fb} body.plug .what{background:#fdf0e4}
+body.core .btn{background:#1f5fbf} body.plug .btn{background:#d0650a}
+body.core .btn:disabled,body.plug .btn:disabled{background:#b9c8bf}
+body.core input{border-color:#1f5fbf} body.plug input{border-color:#d0650a}
+body.core .check{background:#1f5fbf} body.plug .check{background:#d0650a}
+body.core input:focus,body.plug input:focus{outline:none}
 </style></head><body>
 
 <div class="s on" id="s_load"><div class="sub" style="margin-top:120px">読み込み中…</div></div>
 <div class="s" id="s_err"><div class="err" id="err_t"></div></div>
 
 <div class="s" id="s_sign1">
+  <div class="band"></div>
   <h1>署名のお願い</h1>
   <div class="what" id="v_desc"></div>
   <div class="name" id="v_name"></div>
@@ -42,12 +53,14 @@ input{width:100%;padding:18px;border:3px solid #2e9e5b;border-radius:14px;font-s
   <button class="btn" id="b_open" type="button">合言葉を打つ</button>
 </div>
 <div class="s" id="s_sign2">
+  <div class="band"></div>
   <div class="lock">🔒</div>
   <input id="i_pw" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="合言葉">
   <div class="msg" id="m_sign"></div>
   <button class="btn" id="b_sign" type="button">署名する</button>
 </div>
 <div class="s" id="s_sign3">
+  <div class="band"></div>
   <div class="check">✓</div>
   <div class="ok" id="o_sign"></div>
   <div class="small">このページは閉じて大丈夫です</div>
@@ -113,12 +126,15 @@ async function main() {
 
 // ───── 署名する（mode＝sign） ─────
 async function signMode(req) {
-  let mb, ver, cnt, key, name, desc;
+  let mb, ver, cnt, key, name, desc, kind;
   try {
     mb = b64d(req.manifest_b64);                                  // 版・個数・印は、このページが manifest のバイトから自分で読む（req.json の別の版は使わない）
     const m = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(mb));
     ver = m.version; cnt = Object.keys(m.files).length;
-    name = (m.kind === "plugin" && typeof m.id === "string") ? "挿す物 " + m.id : "本体";   // 名前は manifest のバイトから（署名する物）
+    // 本体かプラグインかは manifest のバイトから1回だけ決める（帯・色・名前はこの1つから）。どちらとも言えない物は署名させない（#597）
+    if (!Object.prototype.hasOwnProperty.call(m, "kind")) { kind = "core"; name = "本体"; }
+    else if (m.kind === "plugin" && typeof m.id === "string" && m.id.trim()) { kind = "plug"; name = m.id; }
+    else throw new Error("kind");
     desc = req.desc;                                              // 何のアップデートか（日本語1文）。無いお願いには署名させない
     if (typeof desc !== "string" || !desc.trim() || desc.length > 300) throw new Error("desc");
     if (typeof ver !== "string" || !/^\d+\.\d+\.\d+$/.test(ver)) throw new Error("ver");
@@ -128,6 +144,8 @@ async function signMode(req) {
     if (b64d(key.pub).length !== 32) throw new Error("pub");
   } catch (e) { return fail("お願いの形が違います"); }
   const sha8 = hex(await crypto.subtle.digest("SHA-256", mb)).slice(0, 8);
+  document.body.classList.add(kind);
+  document.querySelectorAll(".band").forEach((e) => { e.textContent = kind === "plug" ? "プラグインのアップデート" : "本体のアップデート"; });
   $("v_desc").textContent = desc;
   $("v_name").textContent = name;
   $("v_ver").textContent = ver;
