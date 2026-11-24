@@ -19,6 +19,7 @@ h1{font-size:26px;font-weight:800;margin-bottom:44px}
 .name{font-size:26px;font-weight:800;margin-bottom:4px}
 .btn{margin-top:auto;width:100%;padding:20px;background:#2e9e5b;color:#fff;font-size:22px;font-weight:700;border:0;border-radius:16px;font-family:inherit}
 .btn:disabled{background:#b9c8bf}
+.btn[hidden]{display:none}
 .lock{font-size:80px;margin:24px 0 32px}
 input{width:100%;padding:18px;border:3px solid #2e9e5b;border-radius:14px;font-size:24px;text-align:center;color:#1d2b24;font-family:inherit;margin-bottom:14px}
 .msg{min-height:30px;font-size:19px;color:#b02020;margin-top:6px;font-weight:700}
@@ -37,6 +38,15 @@ body.core .btn:disabled,body.plug .btn:disabled{background:#b9c8bf}
 body.core input{border-color:#1f5fbf} body.plug input{border-color:#d0650a}
 body.core .check{background:#1f5fbf} body.plug .check{background:#d0650a}
 body.core input:focus,body.plug input:focus{outline:none}
+body.batch .band{display:block;background:#6a3fb5} body.batch .btn{background:#6a3fb5} body.batch .btn:disabled{background:#b9c8bf}
+body.batch input{border-color:#6a3fb5} body.batch .check{background:#6a3fb5}
+.list{width:100%;margin:0 0 24px;display:flex;flex-direction:column;gap:12px;text-align:left}
+.item{background:#f4effa;border-radius:14px;padding:14px 16px;word-break:break-word}
+.item .t{font-size:22px;font-weight:800}
+.item .t b{color:#6a3fb5;margin-left:8px}
+.item .m{font-size:16px;color:#6b7a72;margin:2px 0 6px}
+.item .d{font-size:18px;font-weight:700;line-height:1.45}
+.total{font-size:20px;font-weight:800;margin-bottom:16px}
 </style></head><body>
 
 <div class="s on" id="s_load"><div class="sub" style="margin-top:120px">読み込み中…</div></div>
@@ -51,6 +61,13 @@ body.core input:focus,body.plug input:focus{outline:none}
   <div class="sub" id="v_cnt"></div>
   <div class="sub" id="v_sha"></div>
   <button class="btn" id="b_open" type="button">合言葉を打つ</button>
+</div>
+<div class="s" id="s_batch1">
+  <div class="band"></div>
+  <h1>署名のお願い</h1>
+  <div class="total" id="bt_total"></div>
+  <div class="list" id="bt_list"></div>
+  <button class="btn" id="b_bopen" type="button">合言葉を打つ</button>
 </div>
 <div class="s" id="s_sign2">
   <div class="band"></div>
@@ -120,6 +137,7 @@ async function main() {
   } catch (e) { return fail("お願いが見つかりません"); }
   if (!req || typeof req.hook !== "string") return fail("お願いの形が違います");
   if (req.mode === "sign") return signMode(req);
+  if (req.mode === "sign_batch") return batchMode(req);
   if (req.mode === "keygen") return keygenMode(req);
   return fail("お願いの形が違います");
 }
@@ -180,6 +198,94 @@ async function signMode(req) {
       await post(req.hook, sig);                                  // 送るのは署名（base64）だけ
       $("o_sign").textContent = "署名しました " + name + " " + ver;
       sig = null; show("s_sign3");
+    } catch (e) {
+      $("m_sign").textContent = "送れませんでした。もう一度押してください";
+      btn.disabled = false;
+    }
+  };
+}
+
+// ───── まとめて署名する（mode＝sign_batch・#582-12）：合言葉1回・一覧の物だけ・署名は包みごとに1つ ─────
+async function batchMode(req) {
+  const MAX = 10;
+  let key; const items = [];
+  try {
+    if (!Array.isArray(req.items) || req.items.length < 1 || req.items.length > MAX) throw new Error("items");
+    const seen = new Set();
+    for (const it of req.items) {
+      if (!it || typeof it.manifest_b64 !== "string") throw new Error("item");
+      const mb = b64d(it.manifest_b64);                           // 名前・版・個数・印は、1つの形と同じく manifest のバイトからこのページが読む
+      const m = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(mb));
+      const ver = m.version, cnt = Object.keys(m.files).length;
+      let name;
+      if (!Object.prototype.hasOwnProperty.call(m, "kind")) name = "本体";
+      else if (m.kind === "plugin" && typeof m.id === "string" && /^[a-z][a-z0-9]*$/.test(m.id)) name = m.id;   // 本体 3.9.0 の ID_RE と同じ形（「本体」・空き・大文字・- は通さない）
+      else throw new Error("kind");
+      const desc = it.desc;
+      if (typeof desc !== "string" || !desc.trim() || desc.length > 300) throw new Error("desc");
+      if (typeof ver !== "string" || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(ver)) throw new Error("ver");
+      const full = hex(await crypto.subtle.digest("SHA-256", mb)), sha8 = full.slice(0, 8);
+      if (seen.has(full)) throw new Error("dup");                 // 重なりは manifest のバイトの sha256 全部で見る（頭 8 字ではない）
+      seen.add(full);
+      items.push({ mb, name, ver, cnt, desc, sha8 });
+    }
+    key = req.enc_key;
+    if (!key || key.v !== 1 || !Number.isInteger(key.iter) || key.iter < 100000 || key.iter > 5000000) throw new Error("key");
+    for (const k of ["salt", "iv", "ct", "pub"]) if (typeof key[k] !== "string") throw new Error("key");
+    if (b64d(key.pub).length !== 32) throw new Error("pub");
+  } catch (e) { return fail("お願いの形が違います"); }
+  document.body.classList.add("batch");
+  document.querySelectorAll(".band").forEach((e) => { e.textContent = "まとめてアップデート"; });
+  $("bt_total").textContent = "署名するのは " + items.length + " 個（この一覧の物だけ）";
+  const list = $("bt_list");
+  for (const x of items) {
+    const d = document.createElement("div"); d.className = "item";
+    const t = document.createElement("div"); t.className = "t"; t.textContent = x.name;
+    const v = document.createElement("b"); v.textContent = x.ver; t.appendChild(v);
+    const m = document.createElement("div"); m.className = "m"; m.textContent = "ファイル " + x.cnt + "個・印 " + x.sha8 + "…";
+    const w = document.createElement("div"); w.className = "d"; w.textContent = x.desc;
+    d.append(t, m, w); list.appendChild(d);
+  }
+  show("s_batch1");
+  let sigs = null;
+  $("b_bopen").onclick = () => { $("i_pw").value = ""; $("m_sign").textContent = ""; show("s_sign2"); $("i_pw").focus(); };
+  $("b_sign").onclick = async () => {
+    const btn = $("b_sign"); btn.disabled = true; $("m_sign").textContent = "";
+    try {
+      if (!sigs) {
+        let pw = $("i_pw").value;
+        if (!pw) { btn.disabled = false; return; }
+        let priv;
+        try {
+          const ak = await aesKey(pw, b64d(key.salt), key.iter, ["decrypt"]);
+          const pkcs8 = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64d(key.iv) }, ak, b64d(key.ct));
+          priv = await crypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519" }, false, ["sign"]);
+        } catch (e) {
+          $("i_pw").value = ""; pw = null;
+          $("m_sign").textContent = "合言葉が違います";            // 何も送らない
+          btn.disabled = false; return;
+        }
+        $("i_pw").value = ""; pw = null;                          // 開けたらすぐ捨てる（鍵を開くのは1回だけ）
+        try {
+          const pub = await crypto.subtle.importKey("raw", b64d(key.pub), { name: "Ed25519" }, false, ["verify"]);
+          const out = [];
+          for (const x of items) {
+            const s = new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, priv, x.mb));
+            if (!(await crypto.subtle.verify({ name: "Ed25519" }, pub, s, x.mb))) throw new Error("self");   // 1つでも自分の確かめが通らなければ何も送らない
+            out.push(b64e(s));
+          }
+          sigs = out;
+        } catch (e) {
+          // 送る前の失敗：合言葉はもう消えていて押し直しても何も起きないので、押す所を出さない（はじめからやり直す）
+          priv = null; sigs = null;
+          $("m_sign").textContent = "署名を作れませんでした。はじめからやり直してください";
+          btn.hidden = true; return;
+        }
+        priv = null;
+      }
+      await post(req.hook, JSON.stringify({ v: 1, sigs }));       // 送るのは署名（base64）の一覧だけ
+      $("o_sign").textContent = "署名しました " + items.length + " 個";
+      sigs = null; show("s_sign3");
     } catch (e) {
       $("m_sign").textContent = "送れませんでした。もう一度押してください";
       btn.disabled = false;
