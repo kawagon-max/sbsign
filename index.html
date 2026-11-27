@@ -29,14 +29,14 @@ input{width:100%;padding:18px;border:3px solid #2e9e5b;border-radius:14px;font-s
 .small{font-size:18px;color:#6b7a72;margin-top:auto}
 .err{font-size:24px;font-weight:800;margin-top:80px}
 .band{display:none;width:calc(100% + 56px);margin:-56px -28px 28px;padding:22px 16px;color:#fff;font-size:28px;font-weight:800;letter-spacing:.04em}
-body.core .band,body.plug .band{display:block}
-body.core .band{background:#1f5fbf} body.plug .band{background:#d0650a}
-body.core .ver{color:#1f5fbf} body.plug .ver{color:#d0650a}
-body.core .what{background:#e9f0fb} body.plug .what{background:#fdf0e4}
-body.core .btn{background:#1f5fbf} body.plug .btn{background:#d0650a}
-body.core .btn:disabled,body.plug .btn:disabled{background:#b9c8bf}
-body.core input{border-color:#1f5fbf} body.plug input{border-color:#d0650a}
-body.core .check{background:#1f5fbf} body.plug .check{background:#d0650a}
+body.core .band,body.plug .band,body.cat .band{display:block}
+body.core .band{background:#1f5fbf} body.plug .band{background:#d0650a} body.cat .band{background:#0f8a8a}
+body.core .ver{color:#1f5fbf} body.plug .ver{color:#d0650a} body.cat .ver{color:#0f8a8a;font-size:30px}
+body.core .what{background:#e9f0fb} body.plug .what{background:#fdf0e4} body.cat .what{background:#e4f4f4}
+body.core .btn{background:#1f5fbf} body.plug .btn{background:#d0650a} body.cat .btn{background:#0f8a8a}
+body.core .btn:disabled,body.plug .btn:disabled,body.cat .btn:disabled{background:#b9c8bf}
+body.core input{border-color:#1f5fbf} body.plug input{border-color:#d0650a} body.cat input{border-color:#0f8a8a}
+body.core .check{background:#1f5fbf} body.plug .check{background:#d0650a} body.cat .check{background:#0f8a8a}
 body.core input:focus,body.plug input:focus{outline:none}
 body.batch .band{display:block;background:#6a3fb5} body.batch .btn{background:#6a3fb5} body.batch .btn:disabled{background:#b9c8bf}
 body.batch input{border-color:#6a3fb5} body.batch .check{background:#6a3fb5}
@@ -46,6 +46,10 @@ body.batch input{border-color:#6a3fb5} body.batch .check{background:#6a3fb5}
 .item .t b{color:#6a3fb5;margin-left:8px}
 .item .m{font-size:16px;color:#6b7a72;margin:2px 0 6px}
 .item .d{font-size:18px;font-weight:700;line-height:1.45}
+.plist[hidden]{display:none}
+.plist{width:100%;margin:0 0 18px;display:flex;flex-direction:column;gap:8px;text-align:left}
+.plist div{background:#e4f4f4;border-radius:12px;padding:10px 14px;font-size:20px;font-weight:700;word-break:break-word}
+.plist b{color:#0f8a8a;margin-left:8px}
 .total{font-size:20px;font-weight:800;margin-bottom:16px}
 </style></head><body>
 
@@ -58,6 +62,7 @@ body.batch input{border-color:#6a3fb5} body.batch .check{background:#6a3fb5}
   <div class="what" id="v_desc"></div>
   <div class="name" id="v_name"></div>
   <div class="ver" id="v_ver"></div>
+  <div class="plist" id="v_plist" hidden></div>
   <div class="sub" id="v_cnt"></div>
   <div class="sub" id="v_sha"></div>
   <button class="btn" id="b_open" type="button">合言葉を打つ</button>
@@ -142,9 +147,19 @@ async function main() {
   return fail("お願いの形が違います");
 }
 
+// お品書き（kind "catalog"）：版は catalog-YYYYMMDDTHHMMSS だけ・中のプラグインは id と版を一覧で出す（#613-7）。形の違う物は throw
+const ID_RE = /^[a-z][a-z0-9]*$/, PVER_RE = /^\d+\.\d+\.\d+$/, CAT_VER_RE = /^catalog-\d{8}T\d{6}$/;
+function catalogInfo(m) {
+  if (!Array.isArray(m.plugins) || m.plugins.length < 1 || m.plugins.length > 50) throw new Error("plugins");
+  return m.plugins.map((p) => {
+    if (!p || typeof p.id !== "string" || !ID_RE.test(p.id) || typeof p.version !== "string" || !PVER_RE.test(p.version)) throw new Error("plugins");
+    return p.id + "\u0000" + p.version;
+  }).map((x) => { const [id, v] = x.split("\u0000"); return { id, v }; });
+}
+
 // ───── 署名する（mode＝sign） ─────
 async function signMode(req) {
-  let mb, ver, cnt, key, name, desc, kind;
+  let mb, ver, cnt, key, name, desc, kind, pl = null;
   try {
     mb = b64d(req.manifest_b64);                                  // 版・個数・印は、このページが manifest のバイトから自分で読む（req.json の別の版は使わない）
     const m = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(mb));
@@ -152,10 +167,11 @@ async function signMode(req) {
     // 本体かプラグインかは manifest のバイトから1回だけ決める（帯・色・名前はこの1つから）。どちらとも言えない物は署名させない（#597）
     if (!Object.prototype.hasOwnProperty.call(m, "kind")) { kind = "core"; name = "本体"; }
     else if (m.kind === "plugin" && typeof m.id === "string" && m.id.trim()) { kind = "plug"; name = m.id; }
+    else if (m.kind === "catalog") { kind = "cat"; name = "お品書き"; pl = catalogInfo(m); }
     else throw new Error("kind");
     desc = req.desc;                                              // 何のアップデートか（日本語1文）。無いお願いには署名させない
     if (typeof desc !== "string" || !desc.trim() || desc.length > 300) throw new Error("desc");
-    if (typeof ver !== "string" || !/^\d+\.\d+\.\d+$/.test(ver)) throw new Error("ver");
+    if (typeof ver !== "string" || !(kind === "cat" ? CAT_VER_RE : PVER_RE).test(ver)) throw new Error("ver");
     key = req.enc_key;
     if (!key || key.v !== 1 || !Number.isInteger(key.iter) || key.iter < 100000 || key.iter > 5000000) throw new Error("key");
     for (const k of ["salt", "iv", "ct", "pub"]) if (typeof key[k] !== "string") throw new Error("key");
@@ -163,7 +179,8 @@ async function signMode(req) {
   } catch (e) { return fail("お願いの形が違います"); }
   const sha8 = hex(await crypto.subtle.digest("SHA-256", mb)).slice(0, 8);
   document.body.classList.add(kind);
-  document.querySelectorAll(".band").forEach((e) => { e.textContent = kind === "plug" ? "プラグインのアップデート" : "本体のアップデート"; });
+  document.querySelectorAll(".band").forEach((e) => { e.textContent = kind === "plug" ? "プラグインのアップデート" : kind === "cat" ? "お品書き（プラグインの一覧）" : "本体のアップデート"; });
+  if (pl) { const box = $("v_plist"); box.hidden = false; for (const p of pl) { const d = document.createElement("div"); d.textContent = p.id; const b = document.createElement("b"); b.textContent = p.v; d.appendChild(b); box.appendChild(d); } }
   $("v_desc").textContent = desc;
   $("v_name").textContent = name;
   $("v_ver").textContent = ver;
@@ -217,13 +234,14 @@ async function batchMode(req) {
       const mb = b64d(it.manifest_b64);                           // 名前・版・個数・印は、1つの形と同じく manifest のバイトからこのページが読む
       const m = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(mb));
       const ver = m.version, cnt = Object.keys(m.files).length;
-      let name;
+      let name, kindB = "";
       if (!Object.prototype.hasOwnProperty.call(m, "kind")) name = "本体";
       else if (m.kind === "plugin" && typeof m.id === "string" && /^[a-z][a-z0-9]*$/.test(m.id)) name = m.id;   // 本体 3.9.0 の ID_RE と同じ形（「本体」・空き・大文字・- は通さない）
+      else if (m.kind === "catalog") { name = "お品書き"; kindB = "cat"; catalogInfo(m); }
       else throw new Error("kind");
       const desc = it.desc;
       if (typeof desc !== "string" || !desc.trim() || desc.length > 300) throw new Error("desc");
-      if (typeof ver !== "string" || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(ver)) throw new Error("ver");
+      if (typeof ver !== "string" || !(kindB === "cat" ? CAT_VER_RE : PVER_RE).test(ver)) throw new Error("ver");
       const full = hex(await crypto.subtle.digest("SHA-256", mb)), sha8 = full.slice(0, 8);
       if (seen.has(full)) throw new Error("dup");                 // 重なりは manifest のバイトの sha256 全部で見る（頭 8 字ではない）
       seen.add(full);
