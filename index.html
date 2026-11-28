@@ -38,6 +38,8 @@ body.core .btn:disabled,body.plug .btn:disabled,body.cat .btn:disabled{backgroun
 body.core input{border-color:#1f5fbf} body.plug input{border-color:#d0650a} body.cat input{border-color:#0f8a8a}
 body.core .check{background:#1f5fbf} body.plug .check{background:#d0650a} body.cat .check{background:#0f8a8a}
 body.core input:focus,body.plug input:focus{outline:none}
+body.dev .band{display:block;background:#b02020} body.dev .ver{color:#b02020;font-size:46px} body.dev .what{background:#fbeaea} body.dev .btn{background:#b02020} body.dev .btn:disabled{background:#b9c8bf}
+body.dev input{border-color:#b02020} body.dev .check{background:#b02020}
 body.batch .band{display:block;background:#6a3fb5} body.batch .btn{background:#6a3fb5} body.batch .btn:disabled{background:#b9c8bf}
 body.batch input{border-color:#6a3fb5} body.batch .check{background:#6a3fb5}
 .list{width:100%;margin:0 0 24px;display:flex;flex-direction:column;gap:12px;text-align:left}
@@ -147,6 +149,34 @@ async function main() {
   return fail("お願いの形が違います");
 }
 
+// ───── 開発者モードの札（#623-1・kind＝devmode）：だれの Mac・Mac の番号・期限を字で出して署名してもらう ─────
+// <<devmode_parse
+// 札の中身（{"kind":"devmode","version":"<札の番号>","files":{"mac","until","who"}}）が、本体の確かめ（license_kit.verify_signed）が読む字（canon＝キーを並べ替え・すき間なし）と
+// 1字も違わないときだけ通す（違う字に署名すると、本体で合わない札ができる・または別の物に見える）。通らなければ throw（＝「お願いの形が違います」）
+const DEV_MAX_DAYS = 31;   // 決め②：札の期限は、署名する日から 31 日まで（延ばすときはもう一度署名する）
+function localToday() {
+  const n = new Date();
+  return n.getFullYear() + "-" + String(n.getMonth() + 1).padStart(2, "0") + "-" + String(n.getDate()).padStart(2, "0");
+}
+function devmodeParse(m, text, today) {
+  if (!m || typeof m !== "object" || Array.isArray(m) || Object.keys(m).sort().join(",") !== "files,kind,version") throw new Error("devmode");
+  const f = m.files;
+  if (!f || typeof f !== "object" || Array.isArray(f) || Object.keys(f).sort().join(",") !== "mac,until,who") throw new Error("devmode");
+  const { mac, until, who } = f;
+  if (typeof mac !== "string" || !/^[0-9a-f]{64}$/.test(mac)) throw new Error("mac");
+  if (typeof until !== "string" || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(until)) throw new Error("until");
+  const d = new Date(until + "T00:00:00Z");
+  if (isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== until) throw new Error("until");   // 2027-02-30 のような無い日は通さない
+  const lim = new Date((today || localToday()) + "T00:00:00Z"); lim.setUTCDate(lim.getUTCDate() + DEV_MAX_DAYS);
+  if (d.getTime() > lim.getTime()) throw new Error("until_far");   // 署名する日から 31 日より先の期限は断る
+  if (typeof who !== "string" || !who.length || who.length > 80 || who.trim() !== who || /[\u0000-\u001f\u007f"\\<>]/.test(who)) throw new Error("who");
+  if (typeof m.version !== "string" || !/^[0-9A-Za-z._-]{1,32}$/.test(m.version)) throw new Error("ver");
+  const canon = '{"files":{"mac":' + JSON.stringify(mac) + ',"until":' + JSON.stringify(until) + ',"who":' + JSON.stringify(who) + '},"kind":"devmode","version":' + JSON.stringify(m.version) + '}';
+  if (canon !== text) throw new Error("canon");
+  return { mac, until, who, ver: m.version };
+}
+// devmode_parse>>
+
 // お品書き（kind "catalog"）：版は catalog-YYYYMMDDTHHMMSS だけ・中のプラグインは id と版を一覧で出す（#613-7）。形の違う物は throw
 const ID_RE = /^[a-z][a-z0-9]*$/, PVER_RE = /^\d+\.\d+\.\d+$/, CAT_VER_RE = /^catalog-\d{8}T\d{6}$/;
 function catalogInfo(m) {
@@ -159,33 +189,45 @@ function catalogInfo(m) {
 
 // ───── 署名する（mode＝sign） ─────
 async function signMode(req) {
-  let mb, ver, cnt, key, name, desc, kind, pl = null;
+  let mb, ver, cnt, key, name, desc, kind, dev = null, pl = null;
   try {
     mb = b64d(req.manifest_b64);                                  // 版・個数・印は、このページが manifest のバイトから自分で読む（req.json の別の版は使わない）
-    const m = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(mb));
+    const mtext = new TextDecoder("utf-8", { fatal: true }).decode(mb);
+    const m = JSON.parse(mtext);
+    if (m && typeof m === "object" && m.kind === "devmode") {     // #623-1 開発者モードの札：だれの Mac・番号・期限を字で出す（帯・色は赤）
+      dev = devmodeParse(m, mtext);
+      kind = "dev"; name = "だれの Mac：" + dev.who; ver = dev.ver; cnt = 3;
+    } else {
     ver = m.version; cnt = Object.keys(m.files).length;
     // 本体かプラグインかは manifest のバイトから1回だけ決める（帯・色・名前はこの1つから）。どちらとも言えない物は署名させない（#597）
     if (!Object.prototype.hasOwnProperty.call(m, "kind")) { kind = "core"; name = "本体"; }
     else if (m.kind === "plugin" && typeof m.id === "string" && m.id.trim()) { kind = "plug"; name = m.id; }
     else if (m.kind === "catalog") { kind = "cat"; name = "お品書き"; pl = catalogInfo(m); }
     else throw new Error("kind");
+    }
     desc = req.desc;                                              // 何のアップデートか（日本語1文）。無いお願いには署名させない
     if (typeof desc !== "string" || !desc.trim() || desc.length > 300) throw new Error("desc");
-    if (typeof ver !== "string" || !(kind === "cat" ? CAT_VER_RE : PVER_RE).test(ver)) throw new Error("ver");
+    if (!dev && (typeof ver !== "string" || !(kind === "cat" ? CAT_VER_RE : PVER_RE).test(ver))) throw new Error("ver");
     key = req.enc_key;
     if (!key || key.v !== 1 || !Number.isInteger(key.iter) || key.iter < 100000 || key.iter > 5000000) throw new Error("key");
     for (const k of ["salt", "iv", "ct", "pub"]) if (typeof key[k] !== "string") throw new Error("key");
     if (b64d(key.pub).length !== 32) throw new Error("pub");
-  } catch (e) { return fail("お願いの形が違います"); }
+  } catch (e) { return fail(e && e.message === "until_far" ? "期限が 31 日より先です。札の期限は、署名する日から 31 日までです（延ばすときは、そのときにもう一度署名します）" : "お願いの形が違います"); }
   const sha8 = hex(await crypto.subtle.digest("SHA-256", mb)).slice(0, 8);
   document.body.classList.add(kind);
-  document.querySelectorAll(".band").forEach((e) => { e.textContent = kind === "plug" ? "プラグインのアップデート" : kind === "cat" ? "お品書き（プラグインの一覧）" : "本体のアップデート"; });
+  document.querySelectorAll(".band").forEach((e) => { e.textContent = kind === "dev" ? "開発者モードの札" : kind === "plug" ? "プラグインのアップデート" : kind === "cat" ? "お品書き（プラグインの一覧）" : "本体のアップデート"; });
   if (pl) { const box = $("v_plist"); box.hidden = false; for (const p of pl) { const d = document.createElement("div"); d.textContent = p.id; const b = document.createElement("b"); b.textContent = p.v; d.appendChild(b); box.appendChild(d); } }
   $("v_desc").textContent = desc;
   $("v_name").textContent = name;
+  if (dev) {                                                      // #623-1 札：大きく出すのは期限。Mac の番号は頭と終わりの 8 字（利用証の名簿と見比べる）
+    $("v_ver").textContent = "期限 " + dev.until;
+    $("v_cnt").textContent = "Mac の番号 " + dev.mac.slice(0, 8) + "…" + dev.mac.slice(-8);
+    $("v_sha").textContent = "札の番号 " + dev.ver + "・印 " + sha8 + "…";
+  } else {
   $("v_ver").textContent = ver;
   $("v_cnt").textContent = "ファイル " + cnt + "個";
   $("v_sha").textContent = "印 " + sha8 + "…";
+  }
   show("s_sign1");
   let sig = null;
   $("b_open").onclick = () => { $("i_pw").value = ""; $("m_sign").textContent = ""; show("s_sign2"); $("i_pw").focus(); };
@@ -213,7 +255,7 @@ async function signMode(req) {
         sig = b64e(s);
       }
       await post(req.hook, sig);                                  // 送るのは署名（base64）だけ
-      $("o_sign").textContent = "署名しました " + name + " " + ver;
+      $("o_sign").textContent = dev ? "署名しました 開発者モードの札 " + ver : "署名しました " + name + " " + ver;
       sig = null; show("s_sign3");
     } catch (e) {
       $("m_sign").textContent = "送れませんでした。もう一度押してください";
