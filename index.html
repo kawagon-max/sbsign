@@ -29,14 +29,14 @@ input{width:100%;padding:18px;border:3px solid #2e9e5b;border-radius:14px;font-s
 .small{font-size:18px;color:#6b7a72;margin-top:auto}
 .err{font-size:24px;font-weight:800;margin-top:80px}
 .band{display:none;width:calc(100% + 56px);margin:-56px -28px 28px;padding:22px 16px;color:#fff;font-size:28px;font-weight:800;letter-spacing:.04em}
-body.core .band,body.plug .band,body.cat .band{display:block}
-body.core .band{background:#1f5fbf} body.plug .band{background:#d0650a} body.cat .band{background:#0f8a8a}
-body.core .ver{color:#1f5fbf} body.plug .ver{color:#d0650a} body.cat .ver{color:#0f8a8a;font-size:30px}
-body.core .what{background:#e9f0fb} body.plug .what{background:#fdf0e4} body.cat .what{background:#e4f4f4}
-body.core .btn{background:#1f5fbf} body.plug .btn{background:#d0650a} body.cat .btn{background:#0f8a8a}
-body.core .btn:disabled,body.plug .btn:disabled,body.cat .btn:disabled{background:#b9c8bf}
-body.core input{border-color:#1f5fbf} body.plug input{border-color:#d0650a} body.cat input{border-color:#0f8a8a}
-body.core .check{background:#1f5fbf} body.plug .check{background:#d0650a} body.cat .check{background:#0f8a8a}
+body.core .band,body.plug .band,body.cat .band,body.box .band{display:block}
+body.core .band{background:#1f5fbf} body.plug .band{background:#d0650a} body.cat .band{background:#0f8a8a} body.box .band{background:#6a3fb5}
+body.core .ver{color:#1f5fbf} body.plug .ver{color:#d0650a} body.cat .ver{color:#0f8a8a;font-size:30px} body.box .ver{color:#6a3fb5}
+body.core .what{background:#e9f0fb} body.plug .what{background:#fdf0e4} body.cat .what{background:#e4f4f4} body.box .what{background:#efe9fa}
+body.core .btn{background:#1f5fbf} body.plug .btn{background:#d0650a} body.cat .btn{background:#0f8a8a} body.box .btn{background:#6a3fb5}
+body.core .btn:disabled,body.plug .btn:disabled,body.cat .btn:disabled,body.box .btn:disabled{background:#b9c8bf}
+body.core input{border-color:#1f5fbf} body.plug input{border-color:#d0650a} body.cat input{border-color:#0f8a8a} body.box input{border-color:#6a3fb5}
+body.core .check{background:#1f5fbf} body.plug .check{background:#d0650a} body.cat .check{background:#0f8a8a} body.box .check{background:#6a3fb5}
 body.core input:focus,body.plug input:focus{outline:none}
 body.dev .band{display:block;background:#b02020} body.dev .ver{color:#b02020;font-size:46px} body.dev .what{background:#fbeaea} body.dev .btn{background:#b02020} body.dev .btn:disabled{background:#b9c8bf}
 body.dev input{border-color:#b02020} body.dev .check{background:#b02020}
@@ -187,6 +187,23 @@ function catalogInfo(m) {
   }).map((x) => { const [id, v] = x.split("\u0000"); return { id, v }; });
 }
 
+// くるんだ版（kind "box"・#652-4）：キーは at・box・files・keys・kind・manifest_sha256・plugins・version の8つちょうど。版は PVER・中の plugins は id・版・manifest_sha256 の3つだけ。形の違う物は throw
+const HEX64_RE = /^[0-9a-f]{64}$/;
+function boxInfo(m) {
+  if (Object.keys(m).sort().join(",") !== "at,box,files,keys,kind,manifest_sha256,plugins,version") throw new Error("box");
+  if (typeof m.at !== "string" || !m.at || typeof m.keys !== "string" || !m.keys || /[\/\\]|\.\./.test(m.keys)) throw new Error("box");
+  if (typeof m.box !== "string" || !m.box || /[\/\\]|\.\./.test(m.box)) throw new Error("box");
+  if (!m.files || typeof m.files !== "object" || Array.isArray(m.files) || typeof m.files[m.box] !== "string" || !HEX64_RE.test(m.files[m.box])) throw new Error("box");
+  if (typeof m.manifest_sha256 !== "string" || !HEX64_RE.test(m.manifest_sha256)) throw new Error("box");
+  if (!Array.isArray(m.plugins) || m.plugins.length > 50) throw new Error("plugins");
+  return m.plugins.map((p) => {
+    if (!p || typeof p !== "object" || Object.keys(p).sort().join(",") !== "id,manifest_sha256,version"
+        || typeof p.id !== "string" || !ID_RE.test(p.id) || typeof p.version !== "string" || !PVER_RE.test(p.version)
+        || typeof p.manifest_sha256 !== "string" || !HEX64_RE.test(p.manifest_sha256)) throw new Error("plugins");
+    return { id: p.id, v: p.version };
+  });
+}
+
 // ───── 署名する（mode＝sign） ─────
 async function signMode(req) {
   let mb, ver, cnt, key, name, desc, kind, dev = null, pl = null;
@@ -203,6 +220,7 @@ async function signMode(req) {
     if (!Object.prototype.hasOwnProperty.call(m, "kind")) { kind = "core"; name = "本体"; }
     else if (m.kind === "plugin" && typeof m.id === "string" && m.id.trim()) { kind = "plug"; name = m.id; }
     else if (m.kind === "catalog") { kind = "cat"; name = "お品書き"; pl = catalogInfo(m); }
+    else if (m.kind === "box") { kind = "box"; name = "本体"; pl = boxInfo(m); }   // #652-4 くるんだ版：中に入っている plugins を一覧で出す（plugins が空でも出す＝箱は空）
     else throw new Error("kind");
     }
     desc = req.desc;                                              // 何のアップデートか（日本語1文）。無いお願いには署名させない
@@ -215,8 +233,8 @@ async function signMode(req) {
   } catch (e) { return fail(e && e.message === "until_far" ? "期限が 31 日より先です。札の期限は、署名する日から 31 日までです（延ばすときは、そのときにもう一度署名します）" : "お願いの形が違います"); }
   const sha8 = hex(await crypto.subtle.digest("SHA-256", mb)).slice(0, 8);
   document.body.classList.add(kind);
-  document.querySelectorAll(".band").forEach((e) => { e.textContent = kind === "dev" ? "開発者モードの札" : kind === "plug" ? "プラグインのアップデート" : kind === "cat" ? "お品書き（プラグインの一覧）" : "本体のアップデート"; });
-  if (pl) { const box = $("v_plist"); box.hidden = false; for (const p of pl) { const d = document.createElement("div"); d.textContent = p.id; const b = document.createElement("b"); b.textContent = p.v; d.appendChild(b); box.appendChild(d); } }
+  document.querySelectorAll(".band").forEach((e) => { e.textContent = kind === "dev" ? "開発者モードの札" : kind === "plug" ? "プラグインのアップデート" : kind === "cat" ? "お品書き（プラグインの一覧）" : kind === "box" ? "本体のアップデート（設定の窓などを中に入れた版）" : "本体のアップデート"; });
+  if (pl && (pl.length || kind === "cat")) { const box = $("v_plist"); box.hidden = false; for (const p of pl) { const d = document.createElement("div"); d.textContent = p.id; const b = document.createElement("b"); b.textContent = p.v; d.appendChild(b); box.appendChild(d); } }
   $("v_desc").textContent = desc;
   $("v_name").textContent = name;
   if (dev) {                                                      // #623-1 札：大きく出すのは期限。Mac の番号は頭と終わりの 8 字（利用証の名簿と見比べる）
@@ -276,10 +294,11 @@ async function batchMode(req) {
       const mb = b64d(it.manifest_b64);                           // 名前・版・個数・印は、1つの形と同じく manifest のバイトからこのページが読む
       const m = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(mb));
       const ver = m.version, cnt = Object.keys(m.files).length;
-      let name, kindB = "";
+      let name, kindB = "", pl = null;
       if (!Object.prototype.hasOwnProperty.call(m, "kind")) name = "本体";
       else if (m.kind === "plugin" && typeof m.id === "string" && /^[a-z][a-z0-9]*$/.test(m.id)) name = m.id;   // 本体 3.9.0 の ID_RE と同じ形（「本体」・空き・大文字・- は通さない）
       else if (m.kind === "catalog") { name = "お品書き"; kindB = "cat"; catalogInfo(m); }
+      else if (m.kind === "box") { name = "本体"; kindB = "box"; pl = boxInfo(m); }   // #652-4 くるんだ版：1つずつと同じ確かめ・中の plugins も一覧で出す
       else throw new Error("kind");
       const desc = it.desc;
       if (typeof desc !== "string" || !desc.trim() || desc.length > 300) throw new Error("desc");
@@ -287,7 +306,7 @@ async function batchMode(req) {
       const full = hex(await crypto.subtle.digest("SHA-256", mb)), sha8 = full.slice(0, 8);
       if (seen.has(full)) throw new Error("dup");                 // 重なりは manifest のバイトの sha256 全部で見る（頭 8 字ではない）
       seen.add(full);
-      items.push({ mb, name, ver, cnt, desc, sha8 });
+      items.push({ mb, name, ver, cnt, desc, sha8, pl, box: kindB === "box" });
     }
     key = req.enc_key;
     if (!key || key.v !== 1 || !Number.isInteger(key.iter) || key.iter < 100000 || key.iter > 5000000) throw new Error("key");
@@ -304,7 +323,10 @@ async function batchMode(req) {
     const v = document.createElement("b"); v.textContent = x.ver; t.appendChild(v);
     const m = document.createElement("div"); m.className = "m"; m.textContent = "ファイル " + x.cnt + "個・印 " + x.sha8 + "…";
     const w = document.createElement("div"); w.className = "d"; w.textContent = x.desc;
-    d.append(t, m, w); list.appendChild(d);
+    d.append(t, m);
+    if (x.box) { const bb = document.createElement("div"); bb.className = "m"; bb.textContent = "（設定の窓などを中に入れた版）"; d.appendChild(bb); }
+    if (x.pl && x.pl.length) { const pw = document.createElement("div"); pw.className = "m"; pw.textContent = "中に入っている物："; for (const p of x.pl) { const pd = document.createElement("div"); pd.textContent = p.id + " "; const pb = document.createElement("b"); pb.textContent = p.v; pd.appendChild(pb); pw.appendChild(pd); } d.appendChild(pw); }
+    d.appendChild(w); list.appendChild(d);
   }
   show("s_batch1");
   let sigs = null;
